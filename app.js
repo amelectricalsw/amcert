@@ -1,6 +1,6 @@
 /* AM Electrical certificate app (MW + EICR). Offline-first; data stays on the device until "Submit". */
 "use strict";
-const VERSION = "1.0.0";
+const VERSION = "1.0.1";
 const W3F_KEY = "837433c2-c76f-4a66-9fac-d184d7245a86"; // same Web3Forms key as the AM Job form -> amelectricalswltd@outlook.com
 const AMEND = "2026 (A4:2026)";
 const $ = (s, el) => (el || document).querySelector(s), $$ = (s, el) => Array.from((el || document).querySelectorAll(s));
