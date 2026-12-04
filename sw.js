@@ -1,5 +1,5 @@
 /* Offline app shell. Bump CACHE when any file changes. */
-const CACHE = "amcert-v1.0.2";
+const CACHE = "amcert-v1.0.3";
 const SHELL = ["./", "index.html", "app.css", "app.js", "rules.js", "store.js", "preview.js", "data/library.js", "data/templates.js", "vendor/nunjucks.min.js", "manifest.webmanifest", "logo.png", "icon-180.png", "icon-192.png", "icon-512.png"];
 self.addEventListener("install", e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting())); });
 self.addEventListener("activate", e => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim())); });

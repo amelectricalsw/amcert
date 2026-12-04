@@ -22,6 +22,21 @@
   const isNA = v => ["N/A", "NA", "LIM", "N/V"].includes(String(v).trim().toUpperCase());
   const tick = v => OK.has(String(v).trim().toLowerCase());
 
+  function maxZsRcdTT(idn) {
+    const n = num(idn); if (n === null || n <= 0) return { z: null, src: "no RCD IΔn for Table 41.5" };
+    const z = 50 / (n / 1000);
+    return { z: z >= 10 ? Math.round(z) : +z.toFixed(2), src: `Table 41.5 (TT, RCD ${n} mA, 50/IΔn; RA×IΔn ≤ 50 V)`, ok: true };
+  }
+  function isTT(c, board) {
+    const s = String((c && (c.earthing || c.system)) || (board && (board.earthing || board.system)) || "").toUpperCase();
+    return s.startsWith("TT");
+  }
+  function rcdIdn(c, board) {
+    for (const v of [(c && c.rcd_idn), (board && board.rcd_idn)]) {
+      if (!E(v) && !isNA(v)) return v;
+    }
+    return null;
+  }
   function maxZs(bs, type, rating, disc) {
     const r = num(rating); if (r === null) return { z: null, src: "no rating" };
     const b = String(bs || "").toUpperCase().replace("EN", "").replace(/ /g, "");
@@ -37,8 +52,13 @@
 
   /* Values the office generator fills in automatically – shown in blue on screen, left blank in the JSON */
   function hints(c, board, bi) {
-    const h = {}; const m = maxZs(c.ocpd_bs, c.ocpd_type, c.ocpd_rating, c.disconnection || "0.4");
-    if (m.z !== null) { h.max_zs = m.z.toFixed(2); h.max_zs_src = m.src; }
+    const h = {};
+    let m = maxZs(c.ocpd_bs, c.ocpd_type, c.ocpd_rating, c.disconnection || "0.4");
+    if (isTT(c, board)) {
+      const idn = rcdIdn(c, board);
+      if (idn) { const t = maxZsRcdTT(idn); if (t.z !== null) m = t; }
+    }
+    if (m.z !== null) { h.max_zs = Number.isInteger(m.z) ? String(m.z) : m.z.toFixed(2); h.max_zs_src = m.src; }
     const rr = ringR1R2(c.ring_r1, c.ring_r2); if (rr !== null) h.r1r2 = rr.toFixed(2);
     let zdb = num(board && board.zdb); if (zdb === null && board && board._ze !== undefined) zdb = num(board._ze);
     const r1r2 = num(E(c.r1r2) ? h.r1r2 : c.r1r2);
@@ -62,7 +82,7 @@
     system: "earthing system", zdb: "Zdb", db_ref: "DB reference", db_location_type: "DB location & type", ref_method: "reference method",
     ocpd_bs: "OCPD BS (EN)", ocpd_type: "OCPD type", ocpd_rating: "OCPD rating", live_csa: "live csa", cpc_csa: "cpc csa", location: "location" };
 
-  function checkCircuit(c, rep, sec, where, path, hb) {
+  function checkCircuit(c, rep, sec, where, path, hb, board) {
     const w = `${where} cct ${c.no || "?"}`, P = path;
     if (/^\s*spare/i.test(String(c.description || ""))) return; // spare way – nothing connected
     need(rep, c, ["description", "ocpd_bs", "ocpd_type", "ocpd_rating", "live_csa", "cpc_csa"], sec, w, P);
@@ -113,6 +133,7 @@
     const desc = String(c.description || "").toLowerCase();
     const hasRCD = !E(c.rcd_idn) && !isNA(c.rcd_idn) && (num(c.rcd_idn) || 999) <= 30;
     if (!hasRCD && /socket|ring|light|shower|bath/.test(desc)) rep.warn(sec, w, "no 30 mA RCD – needed for sockets ≤32 A (411.3.3), domestic lighting (411.3.4), cables <50 mm in walls (522.6.202), bathrooms (701.411.3.3)", P + "rcd_idn");
+    if (isTT(c, board) && (E(rcdIdn(c, board)))) rep.warn(sec, w, "TT circuit has no RCD recorded – automatic disconnection by overcurrent device is unlikely (411.5.2 / 411.5.3); code C2 if Zs exceeds the device-table maximum", P + "rcd_idn");
   }
 
   function parseDate(s) { const m = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(String(s || "").trim()); return m ? new Date(+m[3], +m[2] - 1, +m[1]) : null; }
@@ -178,18 +199,22 @@
         const bz = Object.assign({}, b); if (bi === 0) { if (E(bz.zdb)) bz.zdb = sp.ze; if (E(bz.ipf)) bz.ipf = sp.ipf; }
         need(rep, bz, ["ref", "location", "zdb", "ipf"], sec, where, bp);
         const ipf = num(bz.ipf);
-        effective(b).forEach((c, ci) => { checkCircuit(c, rep, sec, where, `${bp}circuits.${ci}.`, hints(c, bz));
+        effective(b).forEach((c, ci) => { checkCircuit(c, rep, sec, where, `${bp}circuits.${ci}.`, hints(c, bz), b);
           const kA = num(c.ocpd_kA); if (ipf !== null && kA !== null && ipf > kA) rep.warn(sec, `${where} cct ${c.no}`, `Ipf ${ipf} kA exceeds device breaking capacity ${kA} kA (434.5.1)`, `${bp}circuits.${ci}.ocpd_kA`); });
         if (!(b.circuits || []).length) rep.blank(sec, where, "no circuits entered");
         if (!(b.spd_types || []).length && E(b.spd_not_fitted_reason)) rep.warn(sec, where, "no SPD – record reason/risk assessment (443.4) or raise an observation", bp + "spd_not_fitted_reason");
         if ((b.spd_types || []).length) rep.warn(sec, where, "SPD present – disconnect SPDs for IR testing or test at 250 V (643.3)");
-        if (E(b.afdd) && E(b.afdd_not_fitted_reason)) rep.warn(sec, where, "AFDD not recorded – consider 421.1.7 (HMOs, sleeping accommodation, timber buildings); record reason if not fitted", bp + "afdd_not_fitted_reason"); });
+        if (E(b.afdd) && E(b.afdd_not_fitted_reason)) rep.warn(sec, where, "AFDD not recorded – consider 421.1.7 (HMOs, sleeping accommodation, timber buildings); record reason if not fitted", bp + "afdd_not_fitted_reason");
+        if (String(b.earthing || b.system || "").toUpperCase().startsWith("TT") && (E(b.electrode_ra) || String(b.electrode_ra || "").toLowerCase().startsWith("not recorded")))
+          rep.warn(sec, where, "TT board: earth electrode type, location and resistance (RA) not recorded (542.1.2.3; 643.7)", bp + "electrode_ra"); });
       if (!(job.boards || []).length) rep.blank("boards", "Boards", "add at least one distribution board");
       const dn = parseDate((job.next_inspection || {}).date), di = parseDate((job.inspector || {}).date);
       if (dn && di) { const yrs = (dn - di) / (365.25 * 864e5), ten = String((job.installation || {}).tenure || "").toLowerCase(), prem = String((job.installation || {}).premises || "").toLowerCase();
         let maxy = ["rented", "rental", "let", "hmo"].includes(ten) ? 5 : 10, kind = maxy === 5 ? "rented dwelling" : "owner-occupied dwelling";
-        if (prem.startsWith("industrial")) { maxy = 3; kind = "industrial premises"; } else if (prem.startsWith("commercial")) { maxy = 5; kind = "commercial premises"; }
-        if (yrs > maxy + 0.05) rep.fail("next", "Section F", `next inspection ${yrs.toFixed(1)} years away – maximum ${maxy} years for ${kind} (GN3 Table 3.2)`, "next_inspection.date"); }
+        if (prem.startsWith("industrial") || prem.startsWith("commercial")) {
+          const rec = prem.startsWith("industrial") ? 3 : 5, kind2 = prem.startsWith("industrial") ? "industrial premises" : "commercial premises";
+          if (yrs > rec + 0.05) rep.warn("next", "Section F", `next inspection ${yrs.toFixed(1)} years away – GN3 Table 3.2 recommends a maximum of ${rec} years for ${kind2}; longer interval recorded, confirm it is appropriate`, "next_inspection.date");
+        } else if (yrs > maxy + 0.05) rep.fail("next", "Section F", `next inspection ${yrs.toFixed(1)} years away – maximum ${maxy} years for ${kind} (GN3 Table 3.2 / PRS Regs 2020)`, "next_inspection.date"); }
       else if ((job.next_inspection || {}).date) rep.warn("next", "Section F", "next inspection date must be dd/mm/yyyy", "next_inspection.date");
       const inst = job.instruments || {};
       if (!["multifunction", "continuity", "insulation", "efli", "rcd"].some(k => inst[k])) rep.blank("instr", "Test instruments", "serial/asset numbers", "instruments.multifunction");
