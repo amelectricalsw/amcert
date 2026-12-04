@@ -64,6 +64,7 @@
 
   function checkCircuit(c, rep, sec, where, path, hb) {
     const w = `${where} cct ${c.no || "?"}`, P = path;
+    if (/^\s*spare/i.test(String(c.description || ""))) return; // spare way – nothing connected
     need(rep, c, ["description", "ocpd_bs", "ocpd_type", "ocpd_rating", "live_csa", "cpc_csa"], sec, w, P);
     const zsV = E(c.zs) ? hb.zs : c.zs, mxV = E(c.max_zs) ? hb.max_zs : c.max_zs;
     const zs = num(zsV), mx = num(mxV);
@@ -185,8 +186,10 @@
         if (E(b.afdd) && E(b.afdd_not_fitted_reason)) rep.warn(sec, where, "AFDD not recorded – consider 421.1.7 (HMOs, sleeping accommodation, timber buildings); record reason if not fitted", bp + "afdd_not_fitted_reason"); });
       if (!(job.boards || []).length) rep.blank("boards", "Boards", "add at least one distribution board");
       const dn = parseDate((job.next_inspection || {}).date), di = parseDate((job.inspector || {}).date);
-      if (dn && di) { const yrs = (dn - di) / (365.25 * 864e5), ten = String((job.installation || {}).tenure || "").toLowerCase(), maxy = ["rented", "rental", "let", "hmo"].includes(ten) ? 5 : 10;
-        if (yrs > maxy + 0.05) rep.fail("next", "Section F", `next inspection ${yrs.toFixed(1)} years away – maximum ${maxy} years for ${maxy === 5 ? "rented" : "owner-occupied"} dwelling (GN3 / PRS Regs 2020)`, "next_inspection.date"); }
+      if (dn && di) { const yrs = (dn - di) / (365.25 * 864e5), ten = String((job.installation || {}).tenure || "").toLowerCase(), prem = String((job.installation || {}).premises || "").toLowerCase();
+        let maxy = ["rented", "rental", "let", "hmo"].includes(ten) ? 5 : 10, kind = maxy === 5 ? "rented dwelling" : "owner-occupied dwelling";
+        if (prem.startsWith("industrial")) { maxy = 3; kind = "industrial premises"; } else if (prem.startsWith("commercial")) { maxy = 5; kind = "commercial premises"; }
+        if (yrs > maxy + 0.05) rep.fail("next", "Section F", `next inspection ${yrs.toFixed(1)} years away – maximum ${maxy} years for ${kind} (GN3 Table 3.2)`, "next_inspection.date"); }
       else if ((job.next_inspection || {}).date) rep.warn("next", "Section F", "next inspection date must be dd/mm/yyyy", "next_inspection.date");
       const inst = job.instruments || {};
       if (!["multifunction", "continuity", "insulation", "efli", "rcd"].some(k => inst[k])) rep.blank("instr", "Test instruments", "serial/asset numbers", "instruments.multifunction");
