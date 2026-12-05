@@ -9,7 +9,7 @@ sys.path.insert(0, str(CERT / "scripts"))
 from schedule_items import EICR_ITEMS  # noqa
 OUT = Path(__file__).resolve().parent.parent / "data" / "templates.js"
 tpls = {}
-for f in ["_macros.html", "_schedule.html", "eicr.html", "minor_works.html", "base.css"]:
+for f in ["_macros.html", "_schedule.html", "eicr.html", "minor_works.html", "pat.html", "base.css"]:
     s = (CERT / "templates" / f).read_text()
     if f.endswith(".html"):
         s = re.sub(r"\(([\w.]+) or \{\}\)\.get\(([\w.]+)(?:,\s*'')?\)", r"((\1 or {})[\2])", s)

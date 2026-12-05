@@ -148,6 +148,7 @@
 
   function validate(job) {
     const rep = new Rep(), t = job.cert_type;
+    if (t === "PAT") return g.PATRules.validate(job);
     need(rep, job.client, ["name", "address"], t === "MW" ? "mw1" : "client", "Client", "client.");
     need(rep, job.installation, ["address"], t === "MW" ? "mw1" : "install", "Installation", "installation.");
     need(rep, job.inspector, ["name", "position", "date"], t === "MW" ? "mwdecl" : "decl", "Declaration", "inspector.");

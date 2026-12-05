@@ -23,14 +23,15 @@
       if (E(c.r1r2) && !E(c.ring_r1) && !E(c.ring_r2)) { const v = r.ringR1R2(c.ring_r1, c.ring_r2); if (v !== null) { c.r1r2 = v.toFixed(2); au.push("r1r2"); } }
       const zdb = r.num(b.zdb), rr = r.num(c.r1r2); if (zdb !== null && rr !== null) { const z = Math.round((zdb + rr) * 100) / 100; c._zs_calc = z; if (E(c.zs)) { c.zs = z.toFixed(2); au.push("zs"); } }
       return c; }); }
-  function autofill(job) { if (job.cert_type === "EICR") { job.supply = job.supply || {}; (job.boards || []).forEach((b, bi) => fillBoard(b, job.supply, bi));
+  function autofill(job) { if (job.cert_type === "PAT") { g.PATRules.normalise(job); return; } if (job.cert_type === "EICR") { job.supply = job.supply || {}; (job.boards || []).forEach((b, bi) => fillBoard(b, job.supply, bi));
       const codes = new Set((job.observations || []).map(o => String(o.code || "").toUpperCase())); const s = job.summary = job.summary || {};
       if (E(s.overall)) s.overall = codes.has("C1") || codes.has("C2") ? "UNSATISFACTORY" : "SATISFACTORY"; job.section_k = job.section_k || {}; if (!(job.observations || []).length) job.section_k.no_remedial = true; }
     else { const mw = job.circuit = job.circuit || {}; const b = { ref: mw.db_ref, zdb: (job.earthing || {}).zdb, circuits: [mw] }; fillBoard(b, {}, 1); job.circuit = b.circuits[0]; if (E(job.circuit.no)) job.circuit.no = mw.circuit_no || ""; } }
   function html(data, opt) { const job = JSON.parse(JSON.stringify(data)); autofill(job);
     const issues = R().validate(data); const counts = { FAIL: 0, WARN: 0, BLANK: 0, AUTO: 0 }; issues.forEach(i => counts[i.lvl] = (counts[i.lvl] || 0) + 1);
-    const title = job.cert_type === "MW" ? "Minor Electrical Installation Works Certificate" : "Electrical Installation Condition Report";
-    let body; try { body = getEnv().render(job.cert_type === "MW" ? "minor_works.html" : "eicr.html", { job, c: g.TPL.company, cert_no: "DRAFT – number on issue", sample: false, logo: new URL("logo.png", location.href).href, items: g.TPL.items, title, counts }); }
+    const title = job.cert_type === "MW" ? "Minor Electrical Installation Works Certificate" : job.cert_type === "PAT" ? "Portable Appliance Test Certificate" : "Electrical Installation Condition Report";
+    const P = g.PATRules, patx = job.cert_type === "PAT" ? { pat_pages: P.pages(job), pat_counts: P.counts(job), pat_failed: (job.pat.items || []).filter(r => String(r.result || "").toUpperCase() === "FAIL"), pat_env_label: P.envLabel(job.pat.environment) } : {};
+    let body; try { body = getEnv().render(job.cert_type === "MW" ? "minor_works.html" : job.cert_type === "PAT" ? "pat.html" : "eicr.html", Object.assign({ job, c: g.TPL.company, cert_no: "DRAFT – number on issue", sample: false, logo: new URL("logo.png", location.href).href, items: g.TPL.items, title, counts }, patx)); }
     catch (e) { body = `<pre style="color:red;white-space:pre-wrap">Preview error: ${String(e.message || e)}</pre>`; }
     body = body.replace(/<link[^>]*base\.css[^>]*>/g, "");
     const css = g.TPL.templates["base.css"].replace(/@page[^{]*\{(?:[^{}]|\{[^{}]*\})*\}/g, "");

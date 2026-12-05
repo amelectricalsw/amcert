@@ -1,8 +1,10 @@
-/* AM Electrical certificate app (MW + EICR). Offline-first; data stays on the device until "Submit". */
+/* AM Electrical certificate app (MW + EICR + PAT). Offline-first; data stays on the device until "Submit". */
 "use strict";
-const VERSION = "1.0.3";
+const VERSION = "1.1.0";
 const W3F_KEY = "837433c2-c76f-4a66-9fac-d184d7245a86"; // same Web3Forms key as the AM Job form -> amelectricalswltd@outlook.com
 const AMEND = "2026 (A4:2026)";
+const TYPE_NAME = { EICR: "EICR", MW: "Minor Works", PAT: "PAT" };
+const TYPE_PILL = { EICR: "EICR", MW: "MINOR WORKS", PAT: "PAT TEST" };
 const $ = (s, el) => (el || document).querySelector(s), $$ = (s, el) => Array.from((el || document).querySelectorAll(s));
 const esc = v => String(v === undefined || v === null ? "" : v).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const E = v => v === undefined || v === null || v === "";
@@ -20,6 +22,7 @@ const DEF_SETTINGS = {
   engineers: [{ name: "TOM MARTINELLI", position: "Electrician" }, { name: "BEN ANDREW", position: "Electrician" }],
   me: 0, kit: { multifunction: "", continuity: "", insulation: "", efli: "", rcd: "", electrode: "N/A" },
   defaults: { wiring_type: "A", ref_method: "C", ocpd_bs: "BS EN 61009", ocpd_kA: "6", rcd_bs: "BS EN 61009", rcd_type: "A", rcd_idn: "30", ir_v: "500", polarity: "", disconnection: "0.4" },
+  pat: { make: "", model: "", serial: "", calibrated: "", environment: "rented" }, patSug: { description: [], location: [], manufacturer: [] },
   awake: true, customObs: [], sigs: {} };
 let SET = Object.assign(clone(DEF_SETTINGS), JSON.parse(localStorage.getItem("amcert_settings") || "{}"));
 const saveSet = () => localStorage.setItem("amcert_settings", JSON.stringify(SET));
@@ -37,6 +40,9 @@ function newData(type) {
     next_inspection: {}, supply: { earthing: "TN-C-S (PME)", ac: true, live_conductors: "1-phase, 2-wire", polarity_confirmed: true, u: "230", u0: "230", freq: "50", other_sources: false },
     particulars: { means_of_earthing: "Distributor", max_demand_unit: "A", earthing_conductor_material: "Copper", bonding_material: "Copper", earthing_conductor_verified: true, bonding_verified: true, bonded: {} },
     section_h: { continuation: "0" }, observations: [], inspection: {}, inspection_comments: {}, boards: [newBoard(0)], instruments: clone(SET.kit), authoriser: engRec() });
+  if (type === "PAT") { const env = SET.pat.environment || "rented"; const t0 = new Date();
+    return Object.assign(base, { pat: { date_test: today(), environment: env, interval_months: "", next_test: fmtD(PATRules.addMonths(t0, PATRules.suggestedMonths({ environment: env }))),
+      tester: pick(SET.pat, ["make", "model", "serial", "calibrated"]), items: [] } }); }
   return Object.assign(base, { minor_works: { date_completed: today(), departures: "None", risk_assessment_attached: false }, earthing: { system: "TN-C-S (PME)", earthing_conductor: true, bonding: {} },
     circuit: Object.assign({ db_ref: "DB1" }, pick(SET.defaults, ["wiring_type", "ref_method", "ocpd_bs", "ocpd_kA", "rcd_bs", "rcd_type", "rcd_idn", "ir_v"]), { afdd_bs: "N/A", spd_bs: "N/A", rcd_delay: "N/A", r2: "N/A" }),
     notifiable: {}, instruments: { multifunction: SET.kit.multifunction } });
@@ -80,6 +86,10 @@ function change(path, val, opts) { if (!S.job) return; if (getP(S.job.data, path
   if (S.job.status !== "draft") { S.job.status = "draft"; }
   const m = /^boards\.(\d+)\.circuits\.(\d+)\.(ocpd_bs|ocpd_type|ocpd_rating|disconnection)$/.exec(path); if (m) setP(S.job.data, `boards.${m[1]}.circuits.${m[2]}.max_zs`, "");
   if (/^circuit\.(ocpd_bs|ocpd_type|ocpd_rating|disconnection)$/.test(path)) S.job.data.circuit.max_zs = "";
+  if (path === "pat.next_test") S.job.data.pat.next_manual = true;
+  if (/^pat\.(date_test|environment|interval_months)$/.test(path)) { const pt = S.job.data.pat; if (path === "pat.date_test" && !E(val)) S.job.data.inspector.date = val;
+    if (!pt.next_manual) { const d0 = Rules.parseDate(pt.date_test); if (d0) pt.next_test = fmtD(PATRules.addMonths(d0, Math.trunc(Rules.num(pt.interval_months) || PATRules.suggestedMonths(pt)))); } }
+  if (/^pat\.tester\./.test(path)) { SET.pat = Object.assign({}, SET.pat, { [path.split(".")[2]]: val }); saveSet(); }
   scheduleCheck(opts && opts.rerender); }
 let chkT; function scheduleCheck(rerender) { clearTimeout(chkT); chkT = setTimeout(() => { runChecks(); if (rerender) render(); else refreshInline(); }, rerender ? 0 : 250); }
 function runChecks() { if (!S.job) return; S.issues = Rules.validate(S.job.data); S.flags = {}; S.issues.forEach(i => { if (i.field && !S.flags[i.field]) S.flags[i.field] = i; }); }
@@ -115,12 +125,18 @@ function kpInit() { $("#kp").innerHTML = `<div class="kh"><span class="lab" id="
 <div class="kg">${["7", "8", "9", "⌫", ">200", "✓", "4", "5", "6", "Clear", ">999", "✗", "1", "2", "3", "Copy ↑", "N/A", "<0.01", ".", "0", "00", "◀ Prev", "LIM", "Next ▶"].map(k =>
   `<button data-kk="${k}" class="${[">200", ">999", "N/A", "LIM", "<0.01"].includes(k) ? "q" : k === "✓" ? "g" : k === "✗" ? "r" : k === "Next ▶" ? "nx" : ""}" ${["Copy ↑", "Clear", "◀ Prev"].includes(k) ? 'style="font-size:18px"' : ""}>${k}</button>`).join("")}</div>
 <div class="hint">Quick buttons fill and jump to the next test · hold a box to copy the circuit above</div>`; }
-function kpOpen(p, lab, unit) { S.kp = { p, lab, unit, fresh: true }; $$(".kpf.on").forEach(e => e.classList.remove("on")); const el = $(`.kpf[data-kp="${CSS.escape(p)}"]`); if (el) { el.classList.add("on"); el.scrollIntoView({ block: "center", behavior: "smooth" }); }
+const KP_CIRCUIT = ["7", "8", "9", "⌫", ">200", "✓", "4", "5", "6", "Clear", ">999", "✗", "1", "2", "3", "Copy ↑", "N/A", "<0.01", ".", "0", "00", "◀ Prev", "LIM", "Next ▶"];
+const KP_PAT = ["7", "8", "9", "⌫", ">999", "1999", "4", "5", "6", "Clear", "NA", "<0.01", "1", "2", "3", "Copy ↑", "PASS", "FAIL", ".", "0", "00", "◀ Prev", "Next ▶", "+ Row"];
+function kpGrid(pat) { const keys = pat ? KP_PAT : KP_CIRCUIT; const g = $("#kp .kg"); if (!g || g.dataset.mode === (pat ? "pat" : "c")) return; g.dataset.mode = pat ? "pat" : "c";
+  g.innerHTML = keys.map(k => `<button data-kk="${k}" class="${[">200", ">999", "1999", "N/A", "NA", "LIM", "<0.01"].includes(k) ? "q" : (k === "✓" || k === "PASS") ? "g" : (k === "✗" || k === "FAIL") ? "r" : (k === "Next ▶") ? "nx" : ""}" ${["Copy ↑", "Clear", "◀ Prev", "+ Row"].includes(k) ? 'style="font-size:18px"' : ""}>${k}</button>`).join("");
+  const h = $("#kp .hint"); if (h) h.textContent = pat ? "Quick keys fill and jump to the next test · PASS / FAIL sets the row result and drops to the next appliance · hold a box to copy the one above" : "Quick buttons fill and jump to the next test · hold a box to copy the circuit above"; }
+function kpOpen(p, lab, unit) { kpGrid(/^pat\.items\./.test(p)); S.kp = { p, lab, unit, fresh: true }; $$(".kpf.on").forEach(e => e.classList.remove("on")); const el = $(`.kpf[data-kp="${CSS.escape(p)}"]`); if (el) { el.classList.add("on"); el.scrollIntoView({ block: "center", behavior: "smooth" }); }
   $("#kpLab").textContent = lab + (unit ? ` (${unit})` : ""); $("#kpVal").textContent = V(p) || ""; $("#kp").classList.add("open"); if (S.job) { S.job.ui = Object.assign(S.job.ui || {}, { field: p }); S.dirty = true; } }
 function kpClose() { S.kp = null; $("#kp").classList.remove("open"); $$(".kpf.on").forEach(e => e.classList.remove("on")); }
 function kpSet(v) { const p = S.kp.p; change(p, v); $("#kpVal").textContent = v; const el = $(`.kpf[data-kp="${CSS.escape(p)}"]`); if (el) el.firstElementChild.outerHTML = E(v) ? `<span class="u">tap to enter</span>` : `<span>${esc(v)}</span>`; }
-function kpMove(dir) { const all = $$("#app .kpf"); const i = all.findIndex(e => e.dataset.kp === S.kp.p); const nx = all[i + dir];
+function kpMove(dir) { const all = $$("#app .kpf"); const i = all.findIndex(e => e.dataset.kp === S.kp.p); let j = i + dir; while (all[j] && all[j].dataset.skip === "1") j += dir; const nx = all[j];
   if (nx) return kpOpen(nx.dataset.kp, nx.dataset.lab, nx.dataset.u);
+  if (S.kp && /^pat\.items\./.test(S.kp.p) && dir > 0) { toast("Last box – tap PASS or FAIL, or + Row for the next appliance", 2200); return; }
   if (S.view === "job" && S.job.ui.sec === "circuit") { const b = S.job.data.boards[S.job.ui.bi || 0]; const ni = S.job.ui.ci + dir;
     if (ni >= 0 && ni < b.circuits.length) { gotoCircuit(ni); const f = dir > 0 ? $("#app .kpf[data-first]") : $$("#app .kpf").pop(); if (f) kpOpen(f.dataset.kp, f.dataset.lab, f.dataset.u); return; }
     if (dir > 0) { kpClose(); toast("Last circuit on this board – all done ✓"); return; } }
@@ -128,13 +144,16 @@ function kpMove(dir) { const all = $$("#app .kpf"); const i = all.findIndex(e =>
 function kpKey(k) { if (!S.kp) return; const cur = V(S.kp.p) || "";
   if (k === "done") return kpClose();
   if (k === "Next ▶") return kpMove(1); if (k === "◀ Prev") return kpMove(-1);
+  if (k === "+ Row") { patAdd(true); return; }
+  if (k === "PASS" || k === "FAIL") { const m = /^pat\.items\.(\d+)\./.exec(S.kp.p); if (!m) return; patSetResult(+m[1], k, true); return; }
+  if (k === "1999" || k === "NA" || k === ">999" && /^pat\.items\./.test(S.kp.p)) { kpSet(k); refreshInline(); return setTimeout(() => kpMove(1), 120); }
   if (k === "Copy ↑") { copyAbove(S.kp.p); $("#kpVal").textContent = V(S.kp.p) || ""; return; }
   if (k === "Clear") { S.kp.fresh = false; return kpSet(""); }
   if (k === "⌫") { S.kp.fresh = false; return kpSet(String(cur).slice(0, -1)); }
   if ([">200", ">999", "N/A", "LIM", "✓", "✗", "<0.01"].includes(k)) { kpSet(k === "✗" ? "X" : k); refreshInline(); return setTimeout(() => kpMove(1), 120); }
   let base = S.kp.fresh ? "" : String(cur); S.kp.fresh = false; if (/^[^\d.]/.test(base)) base = "";
   if (k === "." && base.includes(".")) return; kpSet(base + k); }
-function copyAbove(p) { const m = /^(.*\.circuits\.)(\d+)\.(.+)$/.exec(p); if (!m || +m[2] === 0) return toast("No circuit above to copy from");
+function copyAbove(p) { const m = /^(.*\.(?:circuits|items)\.)(\d+)\.(.+)$/.exec(p); if (!m || +m[2] === 0) return toast("No circuit above to copy from");
   const v = getP(S.job.data, `${m[1]}${+m[2] - 1}.${m[3]}`); if (E(v)) return toast("Circuit above has no value here");
   change(p, v); const el = $(`[data-kp="${CSS.escape(p)}"]`); if (el) el.firstElementChild.outerHTML = `<span>${esc(v)}</span>`;
   const inp = $(`[data-k="${CSS.escape(p)}"]`); if (inp) inp.value = v; toast(`Copied “${esc(v)}” from circuit above`, 1400); }
@@ -183,6 +202,7 @@ const SECS = {
     ["summary", "E. Summary of condition"], ["next", "F. Next inspection"], ["instr", "Test instruments"], ["decl", "G. Declaration"], ["notes", "Photos & private notes"], ["review", "Review & submit"]],
   MW: [["mw1", "1. Details of the minor works"], ["mw2", "2. Earthing & bonding"], ["mw3", "3. Circuit details"], ["mw4", "4. Test results"], ["partp", "Part P notification"],
     ["instr", "Test instruments"], ["mwdecl", "5. Declaration"], ["notes", "Photos & private notes"], ["review", "Review & submit"]] };
+SECS.PAT = [["pat1", "1. Customer & site"], ["pat2", "2. Test details"], ["pat3", "3. PAT tester"], ["patitems", "4. Appliances"], ["patdecl", "5. Declaration"], ["notes", "Photos & private notes"], ["review", "Review & submit"]];
 function secStatus(id) { if (id === "review" || id === "notes") return "none"; const its = S.issues.filter(i => i.sec === id || (id === "boards" && i.sec === "boards"));
   return its.some(i => i.lvl !== "WARN") ? "miss" : its.length ? "warn" : "ok"; }
 const ST_ICON = { ok: "✓", warn: "!", miss: "✕", none: "" };
@@ -195,11 +215,55 @@ function addrList() { return `<datalist id="dlAddr">${(S.clients || []).map(c =>
 function historyBox() { const d = S.job.data; const k = normAddr(d.installation.address); const c = (S.clients || []).find(x => x.key === k); if (!k || !c) return "";
   const prev = (c.history || []).filter(h => h.id !== S.job.id); if (!prev.length && !c.client) return "";
   return `<div class="card" style="border-color:var(--auto)"><div class="grow"><b>📍 Known address</b><small>${prev.length} previous certificate(s): ${prev.slice(-4).map(h => `${h.type} ${h.date || ""} (${h.status})`).join(" · ") || "none"}</small></div>
-  ${c.client && E(d.client.name) ? `<button class="btn" data-act="fillClient">Fill client details</button>` : ""}${prev.length && d.cert_type === "EICR" ? `<button class="btn" data-act="copyBoardsFrom" data-from="${prev[prev.length - 1].id}">Copy boards from last cert</button>` : ""}</div>`; }
+  ${c.client && E(d.client.name) ? `<button class="btn" data-act="fillClient">Fill client details</button>` : ""}${prev.length && d.cert_type === "EICR" ? `<button class="btn" data-act="copyBoardsFrom" data-from="${prev[prev.length - 1].id}">Copy boards from last cert</button>` : ""}${d.cert_type === "PAT" && prev.filter(h => h.type === "PAT").length && !d.pat.items.length ? `<button class="btn" data-act="copyPatFrom" data-from="${prev.filter(h => h.type === "PAT").pop().id}">Copy appliance list from last PAT</button>` : ""}</div>`; }
 function engChips(path) { const cur = V(path + ".name"); return `<div class="f"><label>Engineer</label><div class="chips">${SET.engineers.map((e, i) => `<button class="chip ${cur === e.name ? "on" : ""}" data-eng="${path}" data-i="${i}">${esc(e.name)}</button>`).join("")}</div></div>`; }
 function sigBox(path, label) { const n = V(path + ".name"); const sig = SET.sigs[n];
   return `<div class="f"><label>${esc(label)} signature (stays on this iPad)</label>${sig ? `<img src="${sig}" style="max-height:110px;background:#fff;border-radius:8px;border:1.5px solid var(--line)">` : `<div class="help">No signature captured for ${esc(n || "this engineer")}.</div>`}
   <div class="btns"><button class="btn" data-sig="${esc(n)}">${sig ? "Re-sign" : "Sign on screen"}</button></div><div class="help">Signatures are not sent yet – printed certificates keep the signature box blank until Tom approves signature images.</div></div>`; }
+
+/* ---------------- PAT appliances ---------------- */
+const PAT_COMMON = { description: ["Kettle", "Toaster", "Microwave", "Fridge", "Freezer", "Fridge freezer", "Table lamp", "Desk lamp", "TV", "Monitor", "PC base unit", "Laptop charger", "Printer", "Router", "Radio", "Extension lead", "Heater", "Fan heater", "Fan", "Iron", "Hairdryer", "Vacuum cleaner", "Washing machine", "Tumble dryer", "Dishwasher", "Drill", "Angle grinder", "Water boiler", "Coffee machine", "Phone charger"],
+  location: ["Kitchen", "Lounge", "Office", "Bedroom 1", "Bedroom 2", "Hall", "Utility", "Workshop", "Reception", "Store", "Toilets", "Bathroom"], manufacturer: ["Russell Hobbs", "Morphy Richards", "Samsung", "Bosch", "Beko", "Hotpoint", "Dyson", "Henry", "Philips", "Sony", "LG", "Dell", "HP", "Brother", "Makita", "DeWalt", "Bush", "Tefal"] };
+const patSugList = k => [...new Set([...(SET.patSug[k] || []), ...PAT_COMMON[k]])];
+function rememberSug(kind, v) { const a = SET.patSug[kind] = SET.patSug[kind] || []; const i = a.findIndex(x => x.toLowerCase() === v.toLowerCase()); if (i >= 0) a.splice(i, 1); a.unshift(v); if (a.length > 60) a.length = 60; saveSet(); }
+function patNextId(items) { let mx = 0; items.forEach(it => { const m = /(\d+)\s*$/.exec(it.id || ""); if (m) mx = Math.max(mx, +m[1]); }); return "AME-" + String(Math.max(mx, items.length) + 1).padStart(3, "0"); }
+const PAT_COPY = ["description", "location", "manufacturer", "class", "fuse", "load", "eb_current", "cable_len", "cable_csa"];
+function patBlank(items) { return { id: patNextId(items), description: "", location: "", manufacturer: "", serial: "", class: "", fuse: "", eb_current: "", eb_ohm: "", ir: "", load: "", leak: "", comments: "", result: "" }; }
+function patAdd(copyLast) { const pat = S.job.data.pat; pushUndo("padd"); const last = pat.items[pat.items.length - 1]; const it = patBlank(pat.items);
+  if (copyLast && last) PAT_COPY.forEach(k => { if (!E(last[k])) it[k] = last[k]; });
+  pat.items.push(it); const n = pat.items.length - 1; S.job.ui.patActive = n; S.dirty = true; runChecks(); render();
+  setTimeout(() => { const row = $(`tr[data-row="${n}"]`); if (!row) return; row.scrollIntoView({ block: "center", behavior: "smooth" }); const c = row.querySelector('.kpf:not([data-skip="1"])');
+    if (copyLast && last && c) kpOpen(c.dataset.kp, c.dataset.lab, c.dataset.u); else if (!copyLast) { const inp = row.querySelector('input[data-sug="description"]'); if (inp) inp.focus(); } }, 60); }
+function patSetResult(i, v, adv) { change(`pat.items.${i}.result`, v, { rerender: true }); S.job.ui.patActive = i; if (!adv) return;
+  setTimeout(() => { const nx = $(`tr[data-row="${i + 1}"] .kpf:not([data-skip="1"])`); if (nx) kpOpen(nx.dataset.kp, nx.dataset.lab, nx.dataset.u); else { kpClose(); toast("Last appliance – tap + Add appliance for the next one", 2200); } }, 70); }
+function patCopyRow(i) { if (i < 1) return toast("No row above to copy from"); const pat = S.job.data.pat; pushUndo("pcr"); const a = pat.items[i - 1], b = pat.items[i]; PAT_COPY.forEach(k => { if (!E(a[k])) b[k] = a[k]; }); S.dirty = true; runChecks(); render(); toast("Copied description, class and fuse from the row above – readings left blank", 1800); }
+function patClearReadings(items) { return clone(items).map(it => { ["eb_current", "eb_ohm", "ir", "load", "leak", "comments", "result"].forEach(k => it[k] = ""); return it; }); }
+function renderPatItems() { const d = S.job.data, items = d.pat.items, c = PATRules.counts(d), act = S.job.ui.patActive;
+  const dl = k => `<datalist id="dlPat_${k}">${patSugList(k).map(x => `<option value="${esc(x)}">`).join("")}</datalist>`;
+  const cell = (i, it, a, k, lab, unit) => { const P = `pat.items.${i}.`, v = it[k], cls = PATRules.normClass(it.class), fl = S.flags[P + k];
+    const naDef = E(v) && (k === "eb_current" || k === "load" || k === "leak" || (k === "eb_ohm" && cls !== "I"));
+    const st = a.cells[k] || (fl && fl.lvl === "BLANK" ? "miss" : "");
+    return `<td><div class="kpf ${st}" data-kp="${P}${k}" data-lab="${esc((it.id || "row " + (i + 1)) + " · " + lab)}" data-u="${unit}" ${naDef && (k === "eb_current" || k === "eb_ohm") ? 'data-skip="1"' : ""}>${!E(v) ? `<span>${esc(v)}</span>` : `<span class="${naDef ? "na" : "u"}">${naDef ? "NA" : "–"}</span>`}</div></td>`; };
+  const inp = (i, k, o) => { o = o || {}; const fl = S.flags[`pat.items.${i}.${k}`]; return `<td><input data-k="pat.items.${i}.${k}" value="${esc(items[i][k])}" ${o.list ? `list="dlPat_${o.list}" data-sug="${o.list}"` : ""} ${o.ph ? `placeholder="${esc(o.ph)}"` : ""} class="${fl && fl.lvl === "BLANK" ? "miss" : ""}" autocomplete="off" autocapitalize="${k === "id" ? "characters" : "sentences"}"></td>`; };
+  const chipsC = (i, k, opts, other) => { const P = `pat.items.${i}.${k}`, cur = String(items[i][k] === undefined ? "" : items[i][k]); const known = opts.some(o => o[0] === cur);
+    const fl = S.flags[P]; return `<td class="${fl && fl.lvl === "BLANK" ? "miss" : ""}"><div class="chips tight">${opts.map(([v, t]) => `<button class="chip sm ${cur === v ? "on" : ""}" data-chip="${P}" data-v="${v}">${t}</button>`).join("")}${other ? `<button class="chip sm ${cur && !known ? "on" : ""}" data-other="${P}" data-lab="Fuse (A)" data-mode="text">${cur && !known ? esc(cur) : "…"}</button>` : ""}</div></td>`; };
+  const rows = items.map((it, i) => { const a = PATRules.assess(it), res = String(it.result || "").toUpperCase(); const cls = PATRules.normClass(it.class);
+    return `<tr data-row="${i}" class="${act === i ? "active" : ""} ${res === "FAIL" ? "frow" : ""}"><td class="n">${i + 1}</td>${inp(i, "id", { ph: "AME-" + String(i + 1).padStart(3, "0") })}${inp(i, "description", { list: "description", ph: "Description" })}${inp(i, "location", { list: "location", ph: "Location" })}${inp(i, "manufacturer", { list: "manufacturer", ph: "Make" })}${inp(i, "serial", { ph: "Serial" })}
+      ${chipsC(i, "class", [["I", "I"], ["II", "II"], ["Transformer", "Tr"]])}${chipsC(i, "fuse", [["3", "3"], ["5", "5"], ["13", "13"], ["NA", "NA"]], true)}
+      ${cell(i, it, a, "eb_current", "Earth bond test current", "A")}${cell(i, it, a, "eb_ohm", "Earth bond", "Ω")}${cell(i, it, a, "ir", "Insulation", "MΩ")}${cell(i, it, a, "load", "Load", "")}${cell(i, it, a, "leak", "Leakage", "mA")}
+      ${inp(i, "comments", { ph: "Comments" })}
+      <td class="rs"><button class="chip sm ${res === "PASS" ? "on ok" : ""} ${!res && a.hint === "PASS" ? "hint" : ""}" data-patres="${i}" data-v="PASS" title="Pass">✓</button><button class="chip sm ${res === "FAIL" ? "on bad" : ""} ${!res && a.hint === "FAIL" ? "hint" : ""}" data-patres="${i}" data-v="FAIL" title="Fail">✗</button></td>
+      <td class="ra"><button class="chip sm" data-patcopy="${i}" title="Copy description, class and fuse from the row above">⧉↑</button><button class="chip sm" data-patdel="${i}" title="Delete row">🗑</button></td></tr>`; }).join("");
+  const warns = S.issues.filter(x => x.sec === "patitems" && x.lvl === "WARN");
+  const sugBtns = k => patSugList(k).slice(0, k === "description" ? 14 : 8).map(x => `<button class="chip sm" data-patsug="${k}" data-v="${esc(x)}">${esc(x)}</button>`).join("");
+  return dl("description") + dl("location") + dl("manufacturer") + sec("4. Appliances tested", `<div class="btns" style="margin-top:0"><button class="btn pri big" data-act="patAdd">＋ Add appliance</button><button class="btn big" data-act="patAddCopy">＋ Add (copy of last)</button>
+    <span class="patcount"><b>${c.total}</b> items · <b style="color:var(--ok)">${c.pass}</b> pass · <b style="color:var(--fail)">${c.fail}</b> fail${c.untested ? ` · ${c.untested} to do` : ""}</span></div>
+    <div class="f"><label>Quick description (tap to set on the highlighted row)</label><div class="chips">${sugBtns("description")}</div></div>
+    <div class="f"><label>Quick location</label><div class="chips">${sugBtns("location")}</div></div>
+    <div class="scroll-x"><table class="grid pt"><thead><tr><th>#</th><th>Appliance ID No.</th><th>Description</th><th>Location</th><th>Manufacturer</th><th>Serial No.</th><th>Class</th><th>Fuse A</th><th>Earth Bond Test Current</th><th>Earth Bond Ω</th><th>Insulation MΩ</th><th>Load</th><th>Leak mA</th><th>Comments</th><th>Pass / Fail</th><th></th></tr></thead><tbody>${rows || `<tr><td colspan="16" class="empty">No appliances yet – tap “＋ Add appliance”.</td></tr>`}</tbody></table></div>
+    <div class="btns"><button class="btn pri big" data-act="patAdd">＋ Add appliance</button><button class="btn" data-act="patApplyHints">Fill blank PASS / FAIL from the readings</button><button class="btn" data-act="patRenumber">Renumber IDs</button></div>
+    <div class="help">Class II and transformer items need no earth bond: blank cells default to NA on the certificate. Green ✓ / red ✗ outlines show what the readings suggest (IET Code of Practice: earth bond ≤ 0.1 Ω + cable R, insulation ≥ 1 MΩ Class I / ≥ 2 MΩ Class II, leakage ≤ 0.75 mA Class I typical). They are hints only – you decide PASS or FAIL. Keypad: hold a box to copy it from the row above.</div>
+    ${warns.length ? `<div class="issues" style="margin-top:10px">${warns.map(x => `<div class="it" data-goto="patitems" data-f="${esc(x.field || "")}"><span class="lv WARN">WARN</span><div><b>${esc(x.where)}</b><br>${esc(x.msg)}</div></div>`).join("")}</div>` : ""}`); }
 
 function renderSection(id) { const d = S.job.data;
   switch (id) {
@@ -249,6 +313,18 @@ function renderSection(id) { const d = S.job.data;
     sec("H. Schedules and continuation sheets", row(fKp("section_h.continuation", "Continuation sheets", { span: 6 })));
   case "notes": return renderNotes();
   case "review": return renderReview();
+  case "pat1": return addrList() + historyBox() + sec("1. Customer and site", row(fText("client.name", "Customer", { req: 1, list: "dlClient" })) + row(fArea("client.address", "Customer address", { req: 1, help: "Include postcode" })) +
+    row(fText("client.contact", "Contact name", { span: 6 }), fText("client.email", "Email (for sending the certificate)", { span: 6, type: "email" })) + row(fText("client.phone", "Phone", { span: 6, type: "tel" })) +
+    row(fText("installation.address", "Site address (where the appliances are)", { req: 1, span: 8, list: "dlAddr" }), fText("installation.postcode", "Postcode", { span: 4, caps: 1 })) + `<div class="btns"><button class="btn" data-act="clientFromInstall">Customer address = site address</button></div>`);
+  case "pat2": { const P = PATRules, sm = P.suggestedMonths(d.pat), env = P.ENVIRONMENTS.find(e => e[0] === d.pat.environment);
+    return sec("2. Test details", row(fDate("pat.date_test", "Date of test", { req: 1, span: 6 }), fDate("pat.next_test", "Next test date", { req: 1, span: 6, help: `Suggested ${sm} month${sm === 1 ? "" : "s"}${env ? " for “" + esc(env[1]) + "”" : ""} – you can change it.` })) +
+      fChips("pat.environment", "Environment (sets the suggested next test date)", P.ENVIRONMENTS.map(e => [e[0], e[1]]), { sm: 1, help: env ? esc(env[3]) + ". The IET Code of Practice (5th ed.) leaves the interval to your risk assessment – these are HSE INDG236 / HSG107 starting points." : "" }) +
+      fChips("pat.interval_months", "Re-test interval (months) – optional override", ["1", "3", "6", "12", "24", "48"], { sm: 1 }) + engChips("inspector")); }
+  case "pat3": return sec("3. PAT tester used", row(fText("pat.tester.make", "Make of PAT tester", { req: 1, span: 6, ph: "e.g. TIS 600" }), fText("pat.tester.model", "Model", { req: 1, span: 6 })) +
+    row(fText("pat.tester.serial", "Serial No.", { req: 1, span: 6 }), fText("pat.tester.calibrated", "Date calibrated", { req: 1, span: 6, ph: "e.g. Feb 2026" })) +
+    `<div class="btns"><button class="btn" data-act="usePat">Use my remembered PAT tester</button></div><div class="help">Whatever you type here is remembered for the next PAT certificate. Annual calibration is usual – you'll get a warning if it is over 12 months old on the test date.</div>`);
+  case "patitems": return renderPatItems();
+  case "patdecl": return sec("5. Declaration", engChips("inspector") + row(fText("inspector.name", "Name (capitals)", { req: 1, span: 4, caps: 1 }), fText("inspector.position", "Position", { req: 1, span: 4 }), fText("inspector.date", "Date", { req: 1, span: 4 })) + sigBox("inspector", "Engineer"));
   case "mw1": return addrList() + historyBox() + sec("Part 1. Details of the minor works", row(fText("client.name", "Client name", { req: 1, span: 6, list: "dlClient" }), fText("minor_works.date_completed", "Date minor works completed", { req: 1, span: 6 })) +
     row(fArea("client.address", "Client address", { req: 1 })) + row(fText("client.email", "Client email", { span: 6, type: "email" }), fText("client.phone", "Client phone", { span: 6, type: "tel" })) +
     row(fText("installation.address", "Installation address", { req: 1, span: 8, list: "dlAddr" }), fText("installation.postcode", "Postcode", { span: 4, caps: 1 })) + `<div class="btns"><button class="btn" data-act="clientFromInstall">Client address = installation</button></div>` +
@@ -398,10 +474,10 @@ function exportJSON(job, extra) { const strip = o => { if (Array.isArray(o)) ret
   return Object.assign(d, extra || {}); }
 function b64(s) { const bytes = new TextEncoder().encode(s); let bin = ""; bytes.forEach(b => bin += String.fromCharCode(b)); return btoa(bin).replace(/(.{76})/g, "$1\n"); }
 function payload(job, extra) { const d = exportJSON(job, extra); const c = counts(); const addr = [d.installation.address, d.installation.postcode].filter(Boolean).join(", ") || "(no address)";
-  const type = d.cert_type === "MW" ? "Minor Works" : "EICR";
+  const type = TYPE_NAME[d.cert_type];
   const subject = (SET.testMode ? "TEST – " : "") + `New certificate for review - ${type} - ${addr}`;
   const summary = [SET.testMode ? "*** TEST SUBMISSION – NOT A REAL CERTIFICATE ***" : "", `Certificate: ${type}`, `Address: ${addr}`, `Client: ${(d.client || {}).name || ""}`, `Engineer: ${(d.inspector || {}).name || ""}`,
-    d.cert_type === "EICR" ? `Overall: ${d.summary.overall || "auto"} · Observations: ${d.observations.map(o => o.code).join(", ") || "none"} · Boards: ${d.boards.length} · Circuits: ${d.boards.reduce((a, b) => a + b.circuits.length, 0)}` : `Work: ${(d.minor_works.description || "").slice(0, 200)}`,
+    d.cert_type === "PAT" ? (() => { const pc = PATRules.counts(d); return `Appliances: ${pc.total} · Pass ${pc.pass} · Fail ${pc.fail} · Date of test ${d.pat.date_test || ""} · Next test ${d.pat.next_test || ""} · Tester ${(d.pat.tester || {}).make || ""} ${(d.pat.tester || {}).model || ""}`; })() : d.cert_type === "EICR" ? `Overall: ${d.summary.overall || "auto"} · Observations: ${d.observations.map(o => o.code).join(", ") || "none"} · Boards: ${d.boards.length} · Circuits: ${d.boards.reduce((a, b) => a + b.circuits.length, 0)}` : `Work: ${(d.minor_works.description || "").slice(0, 200)}`,
     `Checks at submit: ${c.FAIL} fail, ${c.WARN} warning, ${c.BLANK} missing`, extra && extra.engineer_override ? `Engineer explanation for fails: ${extra.engineer_override}` : "", `Photos on iPad: ${d.photo_count}`,
     "", "To process on the office box: certgen ingest reads the block below. Do not edit it.", "-----BEGIN AMCERT-----", b64(JSON.stringify(d)), "-----END AMCERT-----"].filter(x => x !== "").join("\n");
   return { access_key: W3F_KEY, subject, from_name: "AM Certs iPad", name: d.submitted_by, message: summary, botcheck: false }; }
@@ -418,7 +494,7 @@ async function submit() { await saveJob(); runChecks(); const c = counts();
   if (c.BLANK) { const bl = S.issues.filter(i => i.lvl === "BLANK"); return sheet(`<h3><span>Can't submit yet – ${bl.length} missing</span><button class="btn" data-close>OK</button></h3><div class="issues">${bl.map(i => `<div class="it" data-goto="${i.sec}" data-f="${esc(i.field || "")}"><span class="lv BLANK">MISSING</span><div><b>${esc(i.where)}</b><br>${esc(i.msg)}</div></div>`).join("")}</div><div class="help">Use N/A, LIM or N/V where a test or item genuinely doesn't apply.</div>`); }
   const fails = S.issues.filter(i => i.lvl === "FAIL");
   sheet(`<h3><span>Send to the office for review</span><button class="btn" data-close>Cancel</button></h3>
-    <div class="card"><div class="grow"><b>${esc(S.job.data.cert_type === "MW" ? "Minor Works" : "EICR")} – ${esc(S.job.data.installation.address || "")}</b><small>${c.WARN} warning(s)${fails.length ? ` · <b style="display:inline;font-size:inherit;color:var(--fail)">${fails.length} fail(s)</b>` : ""}. Tom checks and approves before anything is issued.</small></div></div>
+    <div class="card"><div class="grow"><b>${esc(TYPE_NAME[S.job.data.cert_type])} – ${esc(S.job.data.installation.address || "")}</b><small>${c.WARN} warning(s)${fails.length ? ` · <b style="display:inline;font-size:inherit;color:var(--fail)">${fails.length} fail(s)</b>` : ""}. Tom checks and approves before anything is issued.</small></div></div>
     ${fails.length ? `<div class="issues">${fails.map(i => `<div class="it"><span class="lv FAIL">FAIL</span><div><b>${esc(i.where)}</b><br>${esc(i.msg)}</div></div>`).join("")}</div><div class="f" style="margin-top:10px"><label>Explain the fail(s) for Tom <span class="req">*</span></label><textarea id="ovr" placeholder="e.g. Zs over on circuit 4 – recorded as C2 in Section K"></textarea></div>` : ""}
     ${SET.testMode ? `<div class="help" style="color:var(--fail);font-weight:700">Test mode is ON – this will be labelled TEST.</div>` : ""}
     <button class="btn pri big wide" id="goSend" style="margin-top:12px">📤 Send now${navigator.onLine ? "" : " (queues until signal)"}</button>`, el => {
@@ -447,15 +523,16 @@ function topBar(title, sub, right, back) { return `<div class="top">${back ? `<b
 function jobPct(j) { const iss = Rules.validate(j.data); const ids = SECS[j.data.cert_type].map(s => s[0]).filter(s => s !== "notes" && s !== "review"); const bad = new Set(iss.filter(i => i.lvl !== "WARN").map(i => i.sec)); return Math.round(100 * ids.filter(s => !bad.has(s)).length / ids.length); }
 async function viewHome() { const jobs = (await Store.all("jobs")).sort((a, b) => b.updated - a.updated); const ob = await getOutbox();
   const tab = S.homeTab; const list = jobs.filter(j => tab === "draft" ? j.status === "draft" : tab === "queued" ? j.status === "queued" : j.status === "submitted");
-  const due = jobs.filter(j => j.data.cert_type === "EICR" && j.status === "submitted").map(j => ({ j, d: Rules.parseDate(j.data.next_inspection.date) })).filter(x => x.d && (x.d - Date.now()) < 90 * 864e5).sort((a, b) => a.d - b.d);
-  const card = j => { const d = j.data; const p = jobPct(j); return `<div class="card" data-job="${j.id}"><span class="pill ${d.cert_type}">${d.cert_type === "MW" ? "MINOR WORKS" : "EICR"}</span><div class="grow"><b>${esc(d.installation.address || "New certificate – no address yet")}</b>
+  const dueDate = j => j.data.cert_type === "EICR" ? (j.data.next_inspection || {}).date : j.data.cert_type === "PAT" ? (j.data.pat || {}).next_test : "";
+  const due = jobs.filter(j => ["EICR", "PAT"].includes(j.data.cert_type) && j.status === "submitted").map(j => ({ j, d: Rules.parseDate(dueDate(j)) })).filter(x => x.d && (x.d - Date.now()) < 90 * 864e5).sort((a, b) => a.d - b.d);
+  const card = j => { const d = j.data; const p = jobPct(j); return `<div class="card" data-job="${j.id}"><span class="pill ${d.cert_type}">${TYPE_PILL[d.cert_type]}</span><div class="grow"><b>${esc(d.installation.address || "New certificate – no address yet")}</b>
     <small>${esc((d.client || {}).name || "")} · edited ${new Date(j.updated).toLocaleString("en-GB", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })}${j.status !== "draft" ? ` · <span class="pill ${j.status}">${j.status === "queued" ? "Waiting for signal" : "Submitted"}</span>` : ""}</small>${j.status === "draft" ? `<div class="bar"><i style="width:${p}%"></i></div>` : ""}</div>
     <button class="btn" data-jobcopy="${j.id}">Copy</button><button class="btn" data-jobdel="${j.id}">🗑</button></div>`; };
   $("#app").innerHTML = topBar("AM Electrical Certificates", `${me().name} · ${navigator.onLine ? "online" : "offline – everything still works"}`, `<button class="tbtn" data-act="library">📚</button><button class="tbtn" data-act="tables">📐 Tables</button><button class="tbtn" data-act="settings">⚙︎</button>`) +
-    `<div class="main" style="max-width:1100px;margin:0 auto"><div class="btns"><button class="btn pri big" data-act="newEICR" style="flex:1">+ New EICR</button><button class="btn pri big" data-act="newMW" style="flex:1">+ New Minor Works</button><button class="btn big" data-act="fromPrev">📄 Start from a previous cert</button></div>
-    ${due.length ? sec("EICR renewals due (next 90 days)", due.map(x => `<div class="card" data-job="${x.j.id}"><div class="grow"><b>${esc(x.j.data.installation.address)}</b><small>Due ${esc(x.j.data.next_inspection.date)} · ${esc((x.j.data.client || {}).name || "")}</small></div><button class="btn" data-renew="${x.j.id}">Start renewal</button></div>`).join("")) : ""}
+    `<div class="main" style="max-width:1100px;margin:0 auto"><div class="btns"><button class="btn pri big" data-act="newEICR" style="flex:1">+ New EICR</button><button class="btn pri big" data-act="newMW" style="flex:1">+ New Minor Works</button><button class="btn pri big" data-act="newPAT" style="flex:1">+ New PAT Test</button><button class="btn big" data-act="fromPrev">📄 Start from a previous cert</button></div>
+    ${due.length ? sec("Renewals due (EICR and PAT re-tests, next 90 days)", due.map(x => `<div class="card" data-job="${x.j.id}"><span class="pill ${x.j.data.cert_type}">${TYPE_PILL[x.j.data.cert_type]}</span><div class="grow"><b>${esc(x.j.data.installation.address)}</b><small>Due ${esc(dueDate(x.j))} · ${esc((x.j.data.client || {}).name || "")}${x.d < Date.now() ? " · <b style=\"display:inline;font-size:inherit;color:var(--fail)\">overdue</b>" : ""}</small></div><button class="btn" data-renew="${x.j.id}">${x.j.data.cert_type === "PAT" ? "Start re-test (same appliances)" : "Start renewal"}</button></div>`).join("")) : ""}
     <div class="tabs">${[["draft", "Drafts"], ["queued", `Outbox${ob.length ? " (" + ob.length + ")" : ""}`], ["submitted", "Submitted"]].map(([k, t]) => `<button class="chip ${tab === k ? "on" : ""}" data-htab="${k}">${t}</button>`).join("")}</div>
-    ${list.map(card).join("") || `<div class="empty">${tab === "draft" ? "No drafts – tap + New EICR or + New Minor Works." : tab === "queued" ? "Outbox empty – everything has been sent." : "Nothing submitted yet."}</div>`}
+    ${list.map(card).join("") || `<div class="empty">${tab === "draft" ? "No drafts – tap + New EICR, + New Minor Works or + New PAT Test." : tab === "queued" ? "Outbox empty – everything has been sent." : "Nothing submitted yet."}</div>`}
     ${tab === "queued" && ob.length ? `<div class="btns"><button class="btn" data-act="flush">Send now</button></div><div class="help">${ob.map(o => o.err ? "Last try: " + esc(o.err) : "").filter(Boolean).join("<br>")}</div>` : ""}
     <div class="help" style="text-align:center;margin-top:30px">AM Certs v${VERSION} · BS 7671:2018+A4:2026 · customer data stays on this iPad until you submit</div></div>`; }
 function viewSettings() { const th = localStorage.getItem("amcert_theme") || "auto";
@@ -463,6 +540,7 @@ function viewSettings() { const th = localStorage.getItem("amcert_theme") || "au
   ${sec("Who is using this iPad?", `<div class="chips">${SET.engineers.map((e, i) => `<button class="chip ${SET.me === i ? "on" : ""}" data-setme="${i}">${esc(e.name)}</button>`).join("")}</div><div class="help">Pre-fills the declaration on new certificates.</div>` +
     SET.engineers.map((e, i) => row(`<div class="f s6"><label>Engineer ${i + 1} name</label><input data-set="engineers.${i}.name" value="${esc(e.name)}" autocapitalize="characters"></div>`, `<div class="f s6"><label>Position</label><input data-set="engineers.${i}.position" value="${esc(e.position)}"></div>`)).join(""))}
   ${sec("My test kit (serial / asset numbers)", row(...["multifunction", "continuity", "insulation", "efli", "rcd", "electrode"].map(k => `<div class="f s4"><label>${{ multifunction: "Multi-functional", continuity: "Continuity", insulation: "Insulation", efli: "EFLI", rcd: "RCD", electrode: "Earth electrode" }[k]}</label><input data-set="kit.${k}" value="${esc(SET.kit[k] || "")}"></div>`)))}
+  ${sec("My PAT tester (remembered for PAT certificates)", row(...[["make", "Make", "e.g. TIS 600"], ["model", "Model", ""], ["serial", "Serial No.", ""], ["calibrated", "Date calibrated", "e.g. Feb 2026"]].map(([k, t, ph]) => `<div class="f s3"><label>${t}</label><input data-set="pat.${k}" value="${esc(SET.pat[k] || "")}" placeholder="${ph}"></div>`)))}
   ${sec("Defaults for new boards & circuits", row(...[["wiring_type", "Wiring type"], ["ref_method", "Reference method"], ["ocpd_bs", "Device BS"], ["ocpd_kA", "kA"], ["rcd_bs", "RCD BS"], ["rcd_type", "RCD type"], ["rcd_idn", "IΔn"], ["ir_v", "IR test V"]].map(([k, t]) => `<div class="f s3"><label>${t}</label><input data-set="defaults.${k}" value="${esc(SET.defaults[k] || "")}"></div>`)))}
   ${sec("Display", `<div class="f"><label>Theme</label><div class="chips">${[["auto", "Auto"], ["light", "Light"], ["dark", "High-contrast dark"]].map(([k, t]) => `<button class="chip ${th === k ? "on" : ""}" data-theme="${k}">${t}</button>`).join("")}</div></div>
     <div class="f"><label>Battery saver (slower autosave, no animations)</label><div class="chips"><button class="chip ${document.documentElement.classList.contains("saver") ? "on" : ""}" data-saver="1">${document.documentElement.classList.contains("saver") ? "On" : "Off"}</button></div></div>
@@ -502,7 +580,7 @@ function viewLibrary() { const own = SET.customObs || [];
 function viewJob() { const j = S.job, d = j.data; const secs = SECS[d.cert_type]; if (!j.ui.sec) j.ui.sec = secs[0][0];
   const cur = j.ui.sec === "circuit" ? "boards" : j.ui.sec;
   const side = secs.map(([id, t]) => { const st = secStatus(id); return `<a href="#" data-sec="${id}" class="${cur === id ? "on" : ""}"><span class="st ${st}">${ST_ICON[st]}</span><span>${esc(t)}${id === "boards" ? `<small>${d.boards.length} board(s) · ${d.boards.reduce((a, b) => a + b.circuits.length, 0)} circuits</small>` : id === "obs" ? `<small>${d.observations.length} recorded</small>` : ""}</span></a>`; }).join("");
-  const title = `${d.cert_type === "MW" ? "Minor Works" : "EICR"} – ${d.installation.address || "new certificate"}`;
+  const title = `${TYPE_NAME[d.cert_type]} – ${d.installation.address || "new certificate"}`;
   const sv = window.scrollY;
   $("#app").innerHTML = topBar(title, `<span id="saved">${S.savedAt ? "Saved " + S.savedAt.toLocaleTimeString("en-GB") : "Autosaves every few seconds"}</span>${j.status !== "draft" ? " · " + j.status : ""}`,
     `<button class="tbtn" id="undoBtn" data-act="undo" ${S.undo.length ? "" : "disabled"}>↶ Undo</button><button class="tbtn" data-act="tables">📐</button><button class="tbtn" data-act="preview">👁 Preview</button>`, true) +
@@ -512,25 +590,27 @@ function viewJob() { const j = S.job, d = j.data; const secs = SECS[d.cert_type]
 async function render() { if (S.view === "job" && S.job) { if (!S.issues.length && !S._checked) runChecks(); viewJob(); wake(); return; }
   sleepOk(); kpClose(); if (S.view === "settings") return viewSettings(); if (S.view === "tables") return viewTables(); if (S.view === "library") return viewLibrary(); return viewHome(); }
 function refreshInline() { if (S.view !== "job") return; const ae = document.activeElement; const typing = ae && (ae.tagName === "INPUT" || ae.tagName === "TEXTAREA") && $("#main").contains(ae);
-  if (!typing && ["circuit", "mw3", "mw4", "boards", "supply", "summary"].includes(S.job.ui.sec)) { viewJob(); return; }
+  if (!typing && ["circuit", "mw3", "mw4", "boards", "supply", "summary", "patitems"].includes(S.job.ui.sec)) { viewJob(); return; }
   $$("#main .f[data-p]").forEach(f => { const p = f.dataset.p, fl = S.flags[p]; f.classList.remove("isFAIL", "isWARN", "isBLANK"); if (fl) f.classList.add("is" + fl.lvl); const fe = f.querySelector(":scope > .flag"); if (fe) { fe.className = "flag " + (fl ? fl.lvl : ""); fe.hidden = !fl; fe.textContent = fl ? (fl.lvl === "BLANK" ? "Required – " : "") + fl.msg : ""; } });
   $$(".side a[data-sec]").forEach(a => { const st = secStatus(a.dataset.sec); const s = a.querySelector(".st"); s.className = "st " + st; s.textContent = ST_ICON[st]; }); }
 async function openJob(id, keepUi) { const j = await Store.get("jobs", id); if (!j) return; S.job = j; j.ui = j.ui || {}; S.undo = []; S.view = "job"; S.selMode = false; S.sel.clear(); runChecks(); localStorage.setItem("amcert_last", id); render();
   const f = j.ui.field; if (f) setTimeout(() => { const el = $(`[data-kp="${CSS.escape(f)}"],[data-k="${CSS.escape(f)}"]`); if (el) { el.scrollIntoView({ block: "center" }); if (el.dataset.kp) kpOpen(f, el.dataset.lab, el.dataset.u); } }, 60); }
 async function newJob(type, from, mode) { const id = uid(); const d = newData(type);
   if (from) { const fd = from.data; d.client = clone(fd.client || {}); d.installation = Object.assign(d.installation, clone(fd.installation || {}));
-    if (mode === "all" && type === fd.cert_type) { if (type === "EICR") { ["reason", "extent", "supply", "particulars", "summary"].forEach(k => d[k] = clone(fd[k])); d.summary.overall = ""; d.supply.ze = ""; d.supply.ipf = ""; d.boards = clearReadings(fd.boards); d.inspection = {}; d.observations = []; d.reason.dates = today(); }
+    if (mode === "all" && type === fd.cert_type) { if (type === "PAT") { d.pat.items = patClearReadings(fd.pat.items); d.pat.environment = fd.pat.environment || d.pat.environment; d.pat.interval_months = fd.pat.interval_months || ""; if (E(d.pat.tester.make)) d.pat.tester = clone(fd.pat.tester || {});
+        d.pat.next_test = fmtD(PATRules.addMonths(new Date(), Math.trunc(Rules.num(d.pat.interval_months) || PATRules.suggestedMonths(d.pat)))); }
+      else if (type === "EICR") { ["reason", "extent", "supply", "particulars", "summary"].forEach(k => d[k] = clone(fd[k])); d.summary.overall = ""; d.supply.ze = ""; d.supply.ipf = ""; d.boards = clearReadings(fd.boards); d.inspection = {}; d.observations = []; d.reason.dates = today(); }
       else { d.minor_works = Object.assign(clone(fd.minor_works), { date_completed: today() }); d.earthing = clone(fd.earthing); d.earthing.zdb = ""; d.circuit = clone(fd.circuit); READINGS.forEach(k => delete d.circuit[k]); } } }
-  const j = { id, type, status: "draft", created: Date.now(), updated: Date.now(), data: d, ui: { sec: type === "MW" ? "mw1" : "client" }, private_notes: "", photo_meta: [] };
-  await Store.put("jobs", id, j); openJob(id); toast(from ? "New certificate started from the previous one – readings left blank" : "New " + (type === "MW" ? "Minor Works" : "EICR") + " started"); }
+  const j = { id, type, status: "draft", created: Date.now(), updated: Date.now(), data: d, ui: { sec: type === "MW" ? "mw1" : type === "PAT" ? "pat1" : "client" }, private_notes: "", photo_meta: [] };
+  await Store.put("jobs", id, j); openJob(id); toast(from ? "New certificate started from the previous one – readings left blank" : "New " + TYPE_NAME[type] + " started"); }
 async function fromPrevSheet(renewId) { const jobs = (await Store.all("jobs")).sort((a, b) => b.updated - a.updated);
   sheet(`<h3><span>Start from a previous certificate</span><button class="btn" data-close>Close</button></h3>${jobs.map(j => `<div class="card"><span class="pill ${j.data.cert_type}">${j.data.cert_type}</span><div class="grow"><b>${esc(j.data.installation.address || "(no address)")}</b><small>${esc((j.data.client || {}).name || "")} · ${esc((j.data.inspector || {}).date || "")}</small></div>
-    <button class="btn" data-np="${j.id}" data-t="EICR" data-m="client">New EICR (client & address)</button><button class="btn" data-np="${j.id}" data-t="MW" data-m="client">New MW</button><button class="btn pri" data-np="${j.id}" data-t="${j.data.cert_type}" data-m="all">Copy all (no readings)</button></div>`).join("") || `<div class="empty">No previous certificates on this iPad yet.</div>`}`, el => {
+    <button class="btn" data-np="${j.id}" data-t="EICR" data-m="client">New EICR (client & address)</button><button class="btn" data-np="${j.id}" data-t="MW" data-m="client">New MW</button><button class="btn" data-np="${j.id}" data-t="PAT" data-m="client">New PAT (client & site)</button><button class="btn pri" data-np="${j.id}" data-t="${j.data.cert_type}" data-m="all">${j.data.cert_type === "PAT" ? "Re-test: copy appliances (no readings)" : "Copy all (no readings)"}</button></div>`).join("") || `<div class="empty">No previous certificates on this iPad yet.</div>`}`, el => {
     el.addEventListener("click", async e => { const b = e.target.closest("[data-np]"); if (!b) return; const from = await Store.get("jobs", b.dataset.np); closeSheet(); newJob(b.dataset.t, from, b.dataset.m); }); }); }
 
 /* ---------------- events ---------------- */
 let lpT = null, lpFired = false, lpXY = null;
-document.addEventListener("pointerdown", e => { const t = e.target.closest(".kpf,[data-k]"); lpFired = false; if (!t || S.view !== "job") return; const p = t.dataset.kp || t.dataset.k; if (!/\.circuits\.\d+\./.test(p)) return;
+document.addEventListener("pointerdown", e => { const t = e.target.closest(".kpf,[data-k]"); lpFired = false; if (!t || S.view !== "job") return; const p = t.dataset.kp || t.dataset.k; if (!/\.(circuits|items)\.\d+\./.test(p)) return;
   lpXY = [e.clientX, e.clientY]; lpT = setTimeout(() => { lpFired = true; copyAbove(p); if (navigator.vibrate) navigator.vibrate(30); scheduleCheck(); }, 550); });
 document.addEventListener("pointermove", e => { if (lpT && lpXY && Math.hypot(e.clientX - lpXY[0], e.clientY - lpXY[1]) > 12) { clearTimeout(lpT); lpT = null; } });
 ["pointerup", "pointercancel"].forEach(ev => document.addEventListener(ev, () => { clearTimeout(lpT); lpT = null; }));
@@ -545,7 +625,12 @@ async function act(a, t) { const d = S.job && S.job.data;
   case "home": if (S.job && S.dirty) await saveJob(); S.view = "home"; S.job = null; localStorage.removeItem("amcert_last"); return render();
   case "backToJob": S.view = "job"; return render();
   case "settings": case "tables": case "library": if (S.job && S.dirty) await saveJob(); S.view = a; window.scrollTo(0, 0); return render();
-  case "newEICR": return newJob("EICR"); case "newMW": return newJob("MW"); case "fromPrev": return fromPrevSheet();
+  case "newEICR": return newJob("EICR"); case "newMW": return newJob("MW"); case "newPAT": return newJob("PAT");
+  case "patAdd": return patAdd(false); case "patAddCopy": return patAdd(true);
+  case "patApplyHints": { let n = 0; pushUndo("pah"); d.pat.items.forEach(it => { const h = PATRules.assess(it).hint; if (E(it.result) && h) { it.result = h; n++; } }); S.dirty = true; runChecks(); render(); return toast(n ? `${n} blank result(s) filled from the readings – check them` : "Nothing to fill – every row has a result or the readings are not complete", 2800); }
+  case "patRenumber": { if (!confirm("Renumber all appliance IDs AME-001, AME-002 … in the order shown?")) return; pushUndo("prn"); d.pat.items.forEach((it, i) => it.id = "AME-" + String(i + 1).padStart(3, "0")); S.dirty = true; runChecks(); return render(); }
+  case "usePat": pushUndo("upat"); d.pat.tester = Object.assign(d.pat.tester || {}, pick(SET.pat, ["make", "model", "serial", "calibrated"])); S.dirty = true; runChecks(); render(); return toast("Remembered PAT tester filled in");
+  case "copyPatFrom": { const f = await Store.get("jobs", t.dataset.from); if (!f || !f.data.pat) return; if (!confirm("Copy the appliance list (no readings) from the last PAT certificate for this address?")) return; pushUndo("cpf"); d.pat.items = patClearReadings(f.data.pat.items); S.dirty = true; runChecks(); render(); return toast(`Copied ${d.pat.items.length} appliance(s) – readings blank`); } case "fromPrev": return fromPrevSheet();
   case "undo": return undo(); case "preview": return showPreview(); case "submit": return submit(); case "shareJSON": return shareJSON(); case "sharePhotos": return sharePhotos(); case "flush": return flushOutbox();
   case "clientFromInstall": pushUndo("cfi"); d.client.address = [d.installation.address, d.installation.postcode].filter(Boolean).join("\n"); if (!d.client.name && d.installation.occupier) d.client.name = d.installation.occupier; S.dirty = true; runChecks(); return render();
   case "fillClient": { const c = S.clients.find(x => x.key === normAddr(d.installation.address)); if (c) { pushUndo("fill"); d.client = clone(c.client); Object.assign(d.installation, c.installation); S.dirty = true; runChecks(); render(); toast("Client details filled"); } return; }
@@ -581,6 +666,10 @@ document.addEventListener("click", async e => {
   if (ds.sec) { e.preventDefault(); return goSec(ds.sec); }
   if (ds.goto) { closeSheet(); return goSec(ds.goto === "boards" && /circuits/.test(ds.f) ? "boards" : ds.goto, ds.f); }
   if (ds.kp) { const p = ds.kp; if (S.kp && S.kp.p === p) return; return kpOpen(p, ds.lab, ds.u); }
+  if (ds.patres !== undefined) { const i = +ds.patres, cur = String(S.job.data.pat.items[i].result || "").toUpperCase(); return patSetResult(i, cur === ds.v ? "" : ds.v, false); }
+  if (ds.patcopy !== undefined) return patCopyRow(+ds.patcopy);
+  if (ds.patdel !== undefined) { const i = +ds.patdel; if (!confirm("Delete this appliance row?")) return; pushUndo("pdel"); S.job.data.pat.items.splice(i, 1); S.dirty = true; runChecks(); render(); return toast("Row deleted – Undo available"); }
+  if (ds.patsug) { const items = S.job.data.pat.items; if (!items.length) return toast("Add an appliance first"); const i = S.job.ui.patActive !== undefined && items[S.job.ui.patActive] ? S.job.ui.patActive : items.length - 1; change(`pat.items.${i}.${ds.patsug}`, ds.v, { rerender: true }); return; }
   if (ds.chip) { const p = ds.chip; let v = ds.v; if (ds.bool) v = v === "true"; const cur = V(p);
     if (ds.multi) { const a = (cur || []).slice(); const i = a.indexOf(v); i >= 0 ? a.splice(i, 1) : a.push(v); v = a; } else if (!ds.bool && String(cur) === String(v)) return;
     change(p, v, { rerender: true }); if (/\.(rcd_bs)$/.test(p) && String(v).includes("61009")) { const pp = p.replace(/rcd_bs$/, ""); const r = V(pp + "ocpd_rating"); if (!E(r) && E(V(pp + "rcd_rating"))) change(pp + "rcd_rating", r, { rerender: true }); } return; }
@@ -607,7 +696,7 @@ document.addEventListener("click", async e => {
   if (ds.htab) { S.homeTab = ds.htab; return render(); }
   if (ds.jobdel) { e.stopPropagation(); if (!confirm("Delete this certificate from the iPad? This can't be undone.")) return; await Store.del("jobs", ds.jobdel); const ob = (await getOutbox()).filter(o => o.jobId !== ds.jobdel); await Store.put("kv", "outbox", ob); return render(); }
   if (ds.jobcopy) { e.stopPropagation(); const f = await Store.get("jobs", ds.jobcopy); return newJob(f.data.cert_type, f, "all"); }
-  if (ds.renew) { e.stopPropagation(); const f = await Store.get("jobs", ds.renew); return newJob("EICR", f, "all"); }
+  if (ds.renew) { e.stopPropagation(); const f = await Store.get("jobs", ds.renew); return newJob(f.data.cert_type, f, "all"); }
   if (ds.job) return openJob(ds.job);
   if (ds.setme !== undefined) { SET.me = +ds.setme; saveSet(); return render(); }
   if (ds.theme) { localStorage.setItem("amcert_theme", ds.theme); const dk = ds.theme === "dark" || (ds.theme === "auto" && matchMedia("(prefers-color-scheme: dark)").matches); document.documentElement.classList.toggle("dark", dk); return render(); }
@@ -621,7 +710,9 @@ document.addEventListener("input", e => { const t = e.target, ds = t.dataset;
   if (ds.priv) { S.job.private_notes = t.value; S.dirty = true; return; }
   if (ds.set) { setP(SET, ds.set, ds.set.includes(".name") ? t.value.toUpperCase() : t.value); saveSet(); return; }
   if (ds.tbl) { S.tbl[ds.tbl] = t.value; if (t.tagName === "SELECT") viewTables(); else { clearTimeout(S.tblT); S.tblT = setTimeout(() => { const id = ds.tbl, pos = t.selectionStart; viewTables(); const n = $(`[data-tbl="${id}"]`); if (n) { n.focus(); try { n.setSelectionRange(pos, pos); } catch (er) {} } }, 500); } } });
+document.addEventListener("focusin", e => { const tr = e.target.closest && e.target.closest("tr[data-row]"); if (tr && S.job) { S.job.ui.patActive = +tr.dataset.row; $$("tr[data-row].active").forEach(r => r.classList.remove("active")); tr.classList.add("active"); } });
 document.addEventListener("change", e => { const t = e.target, ds = t.dataset;
+  if (ds.sug && t.value.trim()) rememberSug(ds.sug, t.value.trim());
   if (ds.kd) { const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(t.value); change(ds.kd, m ? `${m[3]}/${m[2]}/${m[1]}` : "", { rerender: true }); }
   if (ds.tbl && t.tagName === "SELECT") { S.tbl[ds.tbl] = t.value; viewTables(); } });
 function showSugg(p, text) { const box = $(`[data-suggfor="${CSS.escape(p)}"]`); if (!box) return; const refP = p.replace(/\.text$/, ".ref"); const s = suggestRegs(text);

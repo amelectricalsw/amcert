@@ -115,3 +115,28 @@ table.grid td.pass{background:var(--okbg)}table.grid td.warn{background:var(--wa
 .sugg button small{opacity:.7;font-weight:400}
 .tbtn[disabled]{opacity:.4}
 select{min-height:48px}
+
+/* ---- PAT appliance table ---- */
+.pill.PAT{background:#e3f4e3;color:#0d5a1f}
+table.grid.pt{min-width:1500px;font-size:14px}
+table.grid.pt th{white-space:normal;line-height:1.15;vertical-align:bottom}
+table.grid.pt td{padding:4px;vertical-align:middle}
+table.grid.pt td.n{color:var(--muted);font-weight:700;width:28px}
+table.grid.pt input{width:100%;min-width:0;min-height:44px;padding:0 6px;font-size:15px;border:1.5px solid var(--line);border-radius:6px;background:var(--box)}
+table.grid.pt td:nth-child(2) input{min-width:96px;font-weight:700}
+table.grid.pt td:nth-child(3) input{min-width:130px}
+table.grid.pt td:nth-child(4) input,table.grid.pt td:nth-child(5) input,table.grid.pt td:nth-child(6) input{min-width:104px}
+table.grid.pt td:nth-child(14) input{min-width:150px}
+table.grid.pt .kpf{min-height:44px;min-width:64px;font-size:17px;justify-content:center;padding:0 6px}
+table.grid.pt .kpf .na{color:var(--muted);font-weight:500;font-size:14px}
+table.grid.pt .kpf .u{color:var(--muted)}
+table.grid.pt .kpf.miss,table.grid.pt input.miss,table.grid.pt td.miss{border-color:var(--fail);border-width:2.5px}
+table.grid.pt td.miss{outline:2px solid var(--fail);outline-offset:-3px}
+table.grid.pt .chips.tight{gap:4px;flex-wrap:nowrap}
+table.grid.pt tr.active td{background:rgba(255,191,0,.13)}
+table.grid.pt tr.frow td.n{color:var(--fail)}
+.chip.ok.on{background:#1f8a3a;border-color:#1f8a3a;color:#fff}.chip.bad.on{background:#c0221c;border-color:#c0221c;color:#fff}
+.chip.hint{outline:2.5px dashed var(--auto);outline-offset:-2px}
+td.rs{white-space:nowrap}td.rs .chip{margin:0 2px}td.ra{white-space:nowrap}td.ra .chip{margin:0 2px}
+.patcount{margin-left:auto;font-size:16px;align-self:center}
+table.grid.pt td.empty{padding:24px;color:var(--muted)}
